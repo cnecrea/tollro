@@ -1,7 +1,8 @@
 """Client API read-only pentru CNAIR eToll (TollRo).
 
 Portat din logica verificată în debug_etollro.py și tollro.md (§10, §15.5).
-Doar GET pe portal.etoll.ro; autentificare la Keycloak (token endpoint).
+Pe portal.etoll.ro doar citește: cereri GET, plus verificarea rovinietei, pe care portalul o
+face printr-un POST care nu schimbă nimic în cont. Autentificare la Keycloak (token endpoint).
 """
 
 from __future__ import annotations
@@ -34,15 +35,15 @@ _NOT_FOUND = object()
 NOT_FOUND = _NOT_FOUND  # expus pentru apelanți (ex. sesiune inexistentă)
 
 
-async def _backend_code(resp: aiohttp.ClientResponse) -> str:
-    """Codul de eroare din corpul backend-ului ({"message": "COD", ...}), dacă există."""
+async def _backend_error(resp: aiohttp.ClientResponse) -> tuple[str, Any]:
+    """Codul de eroare din corpul backend-ului ({"message": "COD", "parameter": …}), dacă există."""
     try:
         body = await resp.json(content_type=None)
     except (aiohttp.ClientError, ValueError):
-        return "fără detalii"
+        return "fără detalii", None
     if isinstance(body, dict):
-        return str(body.get("message") or body.get("error") or "fără detalii")
-    return "fără detalii"
+        return str(body.get("message") or body.get("error") or "fără detalii"), body.get("parameter")
+    return "fără detalii", None
 
 
 class TollRoError(Exception):
@@ -51,6 +52,14 @@ class TollRoError(Exception):
 
 class TollRoAuthError(TollRoError):
     """Autentificare eșuată sau sesiune expirată irecuperabil."""
+
+
+class TollRoRateLimitError(TollRoError):
+    """Prea multe cereri; `retry_after` = secundele de așteptat cerute de server (0 = necunoscut)."""
+
+    def __init__(self, message: str, retry_after: float = 0.0) -> None:
+        super().__init__(message)
+        self.retry_after = retry_after
 
 
 class TollRoApiClient:
@@ -103,7 +112,18 @@ class TollRoApiClient:
             await self._async_reauthenticate()
 
     async def _get(self, url: str, *, authed: bool = True, allow_not_found: bool = False) -> Any:
-        """GET read-only, cu reîmprospătarea tokenului la 401 (o singură reîncercare).
+        return await self._request("GET", url, authed=authed, allow_not_found=allow_not_found)
+
+    async def _request(
+        self,
+        method: str,
+        url: str,
+        *,
+        json_body: dict[str, Any] | None = None,
+        authed: bool = True,
+        allow_not_found: bool = False,
+    ) -> Any:
+        """Cerere de citire, cu reîmprospătarea tokenului la 401 (o singură reîncercare).
 
         aiohttp trimite implicit Accept-Encoding: gzip și decomprimă răspunsul,
         ceea ce evită resetarea observată la resources/countries (tollro.md §20.1).
@@ -111,18 +131,20 @@ class TollRoApiClient:
         self._check_host(url)
         if authed:
             await self._ensure_token()
-        data = await self._raw_get(url, authed=authed)
+        data = await self._raw_request(method, url, json_body, authed=authed)
         if data is _UNAUTHORIZED and authed:
             _LOGGER.debug("401 la %s; reîmprospătez sesiunea și reîncerc o dată", URL(url).path)
             await self._async_reauthenticate()
-            data = await self._raw_get(url, authed=authed)
+            data = await self._raw_request(method, url, json_body, authed=authed)
         if data is _UNAUTHORIZED:
             raise TollRoAuthError("Serverul a refuzat sesiunea și după reautentificare")
         if data is _NOT_FOUND and not allow_not_found:
             raise TollRoError(f"Resursa nu există: {URL(url).path}")
         return data
 
-    async def _raw_get(self, url: str, *, authed: bool) -> Any:
+    async def _raw_request(
+        self, method: str, url: str, json_body: dict[str, Any] | None, *, authed: bool
+    ) -> Any:
         headers = {"Accept": "application/json, text/plain, */*"}
         if authed and self._access_token:
             headers["Authorization"] = f"Bearer {self._access_token}"
@@ -130,23 +152,31 @@ class TollRoApiClient:
         path = URL(url).path
         started = time.monotonic()
         try:
-            async with self._session.get(url, headers=headers, timeout=timeout) as resp:
+            async with self._session.request(
+                method, url, json=json_body, headers=headers, timeout=timeout
+            ) as resp:
                 elapsed_ms = (time.monotonic() - started) * 1000
-                _LOGGER.debug("GET %s → HTTP %s (%.0f ms)", path, resp.status, elapsed_ms)
+                _LOGGER.debug("%s %s → HTTP %s (%.0f ms)", method, path, resp.status, elapsed_ms)
                 if resp.status == 401:
                     return _UNAUTHORIZED
                 if resp.status == 404:
                     return _NOT_FOUND
                 if resp.status >= 400:
-                    raise TollRoError(
-                        f"GET {path} → HTTP {resp.status} ({await _backend_code(resp)})"
-                    )
+                    code, parameter = await _backend_error(resp)
+                    message = f"{method} {path} → HTTP {resp.status} ({code})"
+                    if resp.status == 429:
+                        try:
+                            retry_after = float(parameter or resp.headers.get("Retry-After") or 0)
+                        except (TypeError, ValueError):
+                            retry_after = 0.0
+                        raise TollRoRateLimitError(message, retry_after)
+                    raise TollRoError(message)
                 # „json” acoperă și application/vnd.api+json (pagina de status, format JSON:API)
                 if "json" in (resp.headers.get("Content-Type") or "").lower():
                     return await resp.json(content_type=None)
                 return await resp.text()
         except (aiohttp.ClientError, TimeoutError) as err:
-            _LOGGER.debug("GET %s a eșuat la nivel de rețea: %r", path, err)
+            _LOGGER.debug("%s %s a eșuat la nivel de rețea: %r", method, path, err)
             raise TollRoError(f"Eroare de rețea la {path}: {err}") from err
 
     async def _token_request(self, form: dict[str, str]) -> None:
@@ -262,6 +292,20 @@ class TollRoApiClient:
     async def async_get_tolls(self, status: str | None = None) -> list[dict[str, Any]]:
         """Serviciile contului; `status` (ex. "EXPIRED") e un filtru verificat pe server."""
         return await self._get_paged("tolls", "tolls", {"status": status} if status else None)
+
+    async def async_verify_vignette(self, vehicle_id: str) -> list[dict[str, Any]] | None:
+        """Rovinietele vehiculului din evidența CNAIR, ca pe pagina „Verificare rovinietă”.
+
+        Include și rovinietele cumpărate în afara contului eToll. Listă goală = vehiculul nu are
+        rovinietă; None = serverul nu a putut verifica acum (status UNAVAILABLE).
+        """
+        data = await self._request(
+            "POST", f"{API_BASE}tolls/verification", json_body={"vehicleId": vehicle_id}
+        )
+        vignette = data.get("vignette") if isinstance(data, dict) else None
+        if not isinstance(vignette, dict) or vignette.get("status") != "OK":
+            return None
+        return [item for item in vignette.get("items") or [] if isinstance(item, dict)]
 
     async def async_get_countries(self) -> list[dict[str, Any]]:
         """Nomenclatorul de țări, cu numele în română și engleză."""

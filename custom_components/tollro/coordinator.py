@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from dataclasses import dataclass, field
 import logging
 import time
 from typing import Any
@@ -11,7 +12,7 @@ from homeassistant.core import HomeAssistant
 from homeassistant.exceptions import ConfigEntryAuthFailed
 from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, UpdateFailed
 
-from .api import TollRoApiClient, TollRoAuthError, TollRoError
+from .api import TollRoApiClient, TollRoAuthError, TollRoError, TollRoRateLimitError
 from homeassistant.util import dt as dt_util
 
 from .const import (
@@ -24,10 +25,28 @@ from .const import (
     LICENSE_DATA_KEY,
     TOLL_STATUS_ACTIVE,
     TOLL_VIGNETTE,
+    VIGNETTE_CHECK_INTERVAL,
+    VIGNETTE_CHECK_RETRY,
 )
-from .helpers import parse_dt, payments_by_year, spending_by_vehicle
+from .helpers import (
+    parse_dt,
+    payments_by_year,
+    pick_verified_vignette,
+    spending_by_vehicle,
+    vignette_applicable,
+    vignette_expiry,
+)
 
 _LOGGER = logging.getLogger(__name__)
+
+
+@dataclass
+class _VignetteCheck:
+    """Ultima verificare oficială a rovinietei unui vehicul."""
+
+    plate: str | None
+    items: list[dict[str, Any]] = field(default_factory=list)
+    next_at: float = 0.0  # time.monotonic()
 
 
 class TollRoCoordinator(DataUpdateCoordinator[dict[str, Any]]):
@@ -46,6 +65,9 @@ class TollRoCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         self.entry = entry
         self.client = client
         self._country_names: dict[str, str] | None = None
+        # id vehicul → ultima verificare oficială a rovinietei
+        self.vignette_checks: dict[str, _VignetteCheck] = {}
+        self._checks_paused_until = 0.0
 
     async def _async_country_names(self) -> dict[str, str]:
         """Cod ISO → numele țării în limba Home Assistant (încărcat o singură dată)."""
@@ -88,6 +110,57 @@ class TollRoCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             _LOGGER.debug("Servicii cu status %s: %d (dintre care %d noi)", status, len(extra), len(new))
         return list(merged.values())
 
+    async def _async_verify_vignettes(
+        self, vehicles: list[dict[str, Any]], vignettes: dict[str, dict[str, Any] | None]
+    ) -> None:
+        """Completează `vignettes` cu rovinietele pe care contul eToll nu le cunoaște.
+
+        O rovinietă cumpărată în afara contului (sau mutată pe un număr nou) nu apare nici pe
+        vehicul, nici la servicii; o arată doar verificarea oficială. Se verifică doar vehiculele
+        fără o rovinietă valabilă cunoscută. O eroare aici nu oprește actualizarea.
+        """
+        checks = {}
+        for vehicle in vehicles:
+            vehicle_id = vehicle.get("id")
+            if not vehicle_id or not vignette_applicable(vehicle):
+                continue
+            known = vignette_expiry(vehicle, vignettes.get(vehicle_id))
+            if known and known > dt_util.utcnow():
+                continue
+            check = self.vignette_checks.get(vehicle_id)
+            if check is None or check.plate != vehicle.get("plateNumber"):
+                check = _VignetteCheck(vehicle.get("plateNumber"))
+            checks[vehicle_id] = check
+            if time.monotonic() >= max(check.next_at, self._checks_paused_until):
+                await self._async_run_check(vehicle_id, check)
+            found = pick_verified_vignette(check.items)
+            if found and (known is None or parse_dt(found["validUntil"]) > known):
+                vignettes[vehicle_id] = found
+        self.vignette_checks = checks
+
+    async def _async_run_check(self, vehicle_id: str, check: _VignetteCheck) -> None:
+        """O verificare oficială. La eșec rămâne rezultatul anterior, iar verificarea se reia mai târziu."""
+        check.next_at = time.monotonic() + VIGNETTE_CHECK_RETRY.total_seconds()
+        # Numărul de înmatriculare nu ajunge în jurnal (doar ultimele caractere ale id-ului)
+        label = f"***{vehicle_id[-4:]}"
+        try:
+            items = await self.client.async_verify_vignette(vehicle_id)
+        except TollRoRateLimitError as err:
+            self._checks_paused_until = time.monotonic() + max(
+                err.retry_after, VIGNETTE_CHECK_RETRY.total_seconds()
+            )
+            _LOGGER.debug("Verificarea rovinietei e limitată de server; o reiau mai târziu: %s", err)
+            return
+        except TollRoError as err:
+            _LOGGER.debug("Rovinieta vehiculului %s nu a putut fi verificată: %s", label, err)
+            return
+        if items is None:
+            _LOGGER.debug("Verificarea rovinietei nu e disponibilă acum pentru vehiculul %s", label)
+            return
+        check.items = items
+        check.next_at = time.monotonic() + VIGNETTE_CHECK_INTERVAL.total_seconds()
+        _LOGGER.debug("Verificare rovinietă, vehiculul %s: %d roviniete găsite", label, len(items))
+
     async def _async_update_data(self) -> dict[str, Any]:
         # Fără licență/trial valid nu se fac apeluri către eToll
         license_mgr = self.hass.data.get(DOMAIN, {}).get(LICENSE_DATA_KEY)
@@ -120,23 +193,24 @@ class TollRoCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             _LOGGER.debug("Starea serviciului nu a putut fi citită: %s", err)
             service_status = {}
 
-        country_names = await self._async_country_names()
-        self._persist_tokens()
-
         tolls_by_vehicle: dict[str, list[dict[str, Any]]] = {}
         for toll in tolls:
             vid = (toll.get("vehicle") or {}).get("id")
             if vid:
                 tolls_by_vehicle.setdefault(vid, []).append(toll)
 
+        vignettes = {vid: _pick_vignette(items) for vid, items in tolls_by_vehicle.items()}
+        await self._async_verify_vignettes(vehicles, vignettes)
+
+        country_names = await self._async_country_names()
+        self._persist_tokens()
+
         current_profile = next((p for p in profiles if p.get("isCurrent")), None)
         data = {
             "profile": current_profile or (profiles[0] if profiles else {}),
             "vehicles": vehicles,
             "tolls_by_vehicle": tolls_by_vehicle,
-            "vignette_by_vehicle": {
-                vid: _pick_vignette(items) for vid, items in tolls_by_vehicle.items()
-            },
+            "vignette_by_vehicle": vignettes,
             "invoices": invoices,
             "notifications_count": notifications,
             "service_status": service_status,
