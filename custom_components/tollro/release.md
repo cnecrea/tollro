@@ -1,16 +1,13 @@
-**Autentificare prin ROeID, Google sau eIDAS**
+**Rovinieta apare și după schimbarea numărului de înmatriculare**
 
-Conturile eToll create prin ROeID, Google sau eIDAS nu au o parolă eToll, așa că nu se puteau conecta în integrare ([#13](https://github.com/cnecrea/tollro/issues/13)). Acum, la adăugarea integrării, alegi cum te autentifici:
+O rovinietă mutată pe un număr nou (sau cumpărată în afara contului) poate lipsi din datele contului eToll, chiar dacă portalul o confirmă. În acest caz, senzorul arăta „Necunoscut”, iar „Valabilitate rovinietă” arăta „Expirată sau lipsă” ([#33](https://github.com/cnecrea/tollro/issues/33)).
 
-- **Cu e-mail (sau telefon) și parolă** — ca până acum.
-- **Prin pagina oficială eToll** — se deschide pagina de autentificare eToll, unde apeși „Continuă cu ROeID” (sau Google / eIDAS) și te autentifici ca în aplicația TollRo. Home Assistant primește doar accesul la cont, nu și datele tale de autentificare.
+Acum, pentru vehiculele fără o rovinietă valabilă cunoscută, integrarea face verificarea oficială, aceeași ca pe pagina „Verificare rovinietă” din portalul eToll. Afișează data de expirare, începutul valabilității și seria.
 
-**Alte schimbări**
-- Din **Reconfigurare** poți schimba metoda de autentificare (de exemplu, de pe parolă pe ROeID), fără să ștergi integrarea; vehiculele, entitățile și istoricul rămân.
-- Un cont conectat prin pagina eToll se reconectează, la nevoie, tot prin pagina eToll.
-- Când autentificarea cu parolă eșuează, mesajul amintește și de varianta pentru conturile ROeID, Google sau eIDAS.
+**De știut**
+- Serverul eToll limitează numărul de verificări, așa că un vehicul se verifică cel mult o dată la 12 ore. Reîncărcarea integrării face verificarea imediat.
+- Dacă verificarea nu este disponibilă, rămâne ultimul rezultat, iar restul datelor se actualizează normal.
+- Verificarea doar citește informații; nu modifică nimic în cont.
 
 **Actualizare**
-Instalările existente funcționează mai departe, fără reconfigurare. Necesită în continuare Home Assistant 2025.11 sau mai nou.
-
-La prima folosire a autentificării prin pagina eToll, pagina My Home Assistant îți poate cere adresa instanței tale Home Assistant — prin ea revine browserul în Home Assistant după autentificare.
+Instanțele existente funcționează mai departe, fără reconfigurare. Necesită în continuare Home Assistant 2025.11 sau mai nou.

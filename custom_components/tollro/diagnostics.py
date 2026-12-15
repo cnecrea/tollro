@@ -71,6 +71,8 @@ async def async_get_config_entry_diagnostics(
             "unread_notifications": data.get("notifications_count"),
             "active_session": bool(data.get("session")),
             "countries_loaded": len(country_names),
+            # vehiculele fără rovinietă în cont, verificate oficial; câte roviniete a găsit fiecare
+            "vignette_checks": [len(check.items) for check in coordinator.vignette_checks.values()],
             # doar prezența tokenurilor, niciodată valorile
             "has_access_token": bool(client.access_token),
             "has_refresh_token": bool(client.refresh_token),

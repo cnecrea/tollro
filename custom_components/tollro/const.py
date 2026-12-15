@@ -39,6 +39,10 @@ DEFAULT_TIMEOUT = 15
 DEFAULT_SCAN_INTERVAL = timedelta(minutes=30)
 # Access token-ul expiră la 30 min (confirmat §20.1) → reîmprospătare proactivă
 TOKEN_REFRESH_MARGIN = timedelta(minutes=5)
+# Verificarea oficială a rovinietei (pagina „Verificare rovinietă” din portal): serverul
+# limitează numărul de verificări, deci se face rar și doar când contul nu știe rovinieta
+VIGNETTE_CHECK_INTERVAL = timedelta(hours=12)
+VIGNETTE_CHECK_RETRY = timedelta(hours=1)
 
 # ── Platforme ──
 PLATFORMS = ["sensor", "binary_sensor"]
@@ -50,6 +54,7 @@ TOLL_ROUTE = "ROUTE"
 TOLL_PER_KM = "PER_KM"
 
 TOLL_STATUS_ACTIVE = "ACTIVE"
+TOLL_STATUS_EXPIRED = "EXPIRED"
 VEHICLE_TYPE_CAR = "CAR"
 
 # ── Cheltuieli și arhivă ──

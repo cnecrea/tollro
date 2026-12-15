@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from datetime import datetime
+from datetime import datetime, time
 from typing import Any
 from zoneinfo import ZoneInfo
 
@@ -12,6 +12,8 @@ from .const import (
     ARCHIVE_YEARS,
     EXCLUDED_SPENDING_STATUSES,
     TOLL_STATUS_ACTIVE,
+    TOLL_STATUS_EXPIRED,
+    TOLL_VIGNETTE,
     VEHICLE_TYPE_CAR,
     VIGNETTE_CATEGORIES,
 )
@@ -95,12 +97,55 @@ def vignette_expiry(vehicle: dict[str, Any], toll: dict[str, Any] | None) -> dat
     Sursa principală e `vignetteEligibility.expirationDateCurrentVignette` de pe vehicul:
     există și pentru roviniete care nu apar în lista de servicii a contului (ex. vehiculul
     înmatriculat în Spania din contul de test). Rezerva e `validUntil` al rovinietei active.
+
+    O rovinietă găsită prin verificarea oficială (`verified`) are prioritate: se caută doar când
+    celelalte două surse nu au o rovinietă valabilă.
     """
+    if toll and toll.get("verified"):
+        return parse_dt(toll.get("validUntil"))
     eligibility = vehicle.get("vignetteEligibility") or {}
     moment = parse_dt(eligibility.get("expirationDateCurrentVignette"))
     if moment is None and toll and toll.get("status") == TOLL_STATUS_ACTIVE:
         moment = parse_dt(toll.get("validUntil"))
-    return moment
+    return moment if moment is None or moment.tzinfo else moment.replace(tzinfo=RO_TZ)
+
+
+def _verified_dt(value: Any, *, end_of_day: bool = False) -> datetime | None:
+    """Datele verificării; fără fus orar sunt în ora României (așa le citește și aplicația)."""
+    moment = parse_dt(value.strip() if isinstance(value, str) else value)
+    if moment is None:
+        return None
+    if end_of_day and len(value.strip()) == 10:  # doar ziua, fără oră
+        moment = datetime.combine(moment.date(), time(23, 59, 59))
+    return moment if moment.tzinfo else moment.replace(tzinfo=RO_TZ)
+
+
+def pick_verified_vignette(items: list[dict[str, Any]]) -> dict[str, Any] | None:
+    """Rovinieta relevantă din răspunsul verificării oficiale, în forma unui serviciu din cont.
+
+    Dintre cele deja începute, cea cu valabilitatea cea mai lungă; una care începe în viitor
+    nu acoperă vehiculul azi, deci intră în calcul abia din ziua în care începe.
+    """
+    now = dt_util.utcnow()
+    best: tuple[datetime, datetime | None, dict[str, Any]] | None = None
+    for item in items:
+        start = _verified_dt(item.get("validityStartDate"))
+        end = _verified_dt(item.get("validityEndDate"), end_of_day=True)
+        if end is None or (start and start > now):
+            continue
+        if best is None or end > best[0]:
+            best = (end, start, item)
+    if best is None:
+        return None
+    end, start, item = best
+    return {
+        "type": TOLL_VIGNETTE,
+        "status": TOLL_STATUS_ACTIVE if end > now else TOLL_STATUS_EXPIRED,
+        "validFrom": start.isoformat() if start else None,
+        "validUntil": end.isoformat(),
+        "issuance": {"serialNo": item.get("series")},
+        "verified": True,
+    }
 
 
 def vehicle_label(vehicle: dict[str, Any]) -> str:

@@ -19,7 +19,7 @@ Integrarea oferă un dispozitiv pentru cont (notificări, facturi, plăți, star
 
 - **Descoperire automată** a vehiculelor din contul eToll — fiecare vehicul devine un dispozitiv separat, cu numărul de înmatriculare în nume
 - **Valabilitatea rovinietei** — data de expirare (ora României), zile rămase și un senzor binar „Valabilă / Expirată sau lipsă”, gata de folosit în automatizări
-- **Funcționează și pentru roviniete cumpărate în altă parte** — data de expirare vine din eligibilitatea vehiculului, nu doar din achizițiile contului
+- **Funcționează și pentru roviniete cumpărate în altă parte** — data de expirare vine din eligibilitatea vehiculului, iar dacă lipsește de acolo (de exemplu, după schimbarea numărului de înmatriculare), din verificarea oficială a rovinietei
 - **Cheltuieli pe vehicul** — cât ai dat în anul curent pe roviniete, treceri de pod și tichete de rută, plus totaluri pe ultimii 5 ani
 - **Facturi și plăți** — ultima factură (sumă, serviciu, metodă de plată, TVA) și totalul plătit în anul curent, cu istoric pe ani
 - **Notificări necitite** din aplicația TollRo
@@ -43,6 +43,7 @@ Datele vin din API-ul folosit de aplicația TollRo și de portalul eToll (`porta
 | `profiles` | Profilul contului (identifică intrarea în Home Assistant) |
 | `vehicles` | Vehiculele contului (paginat) |
 | `tolls` | Serviciile cumpărate: roviniete, treceri de pod, tichete de rută — inclusiv cele expirate și consumate |
+| `tolls/verification` | Verificarea oficială a rovinietei, ca pe pagina „Verificare rovinietă” din portal — doar pentru vehiculele fără o rovinietă valabilă cunoscută, cel mult o dată la 12 ore |
 | `invoices` | Facturile din ultimii 5 ani |
 | `notifications/summary` | Numărul notificărilor necitite |
 | `sessions/current` | Sesiunea activă de tarifare pe kilometru (folosită doar în diagnostic) |
@@ -249,7 +250,7 @@ Atributele fără valoare nu se afișează. În interfață atributele apar cu n
 
 **Valoare principală**: data și ora până la care rovinieta e valabilă, în ora României (ex. `29/05/2027 23:59`). Pictograma devine de avertizare cu 30 de zile înainte de expirare și de eroare după expirare.
 
-Data vine din eligibilitatea vehiculului, deci apare și pentru roviniete cumpărate din alt cont sau din alt canal.
+Data vine din eligibilitatea vehiculului, deci apare și pentru roviniete cumpărate din alt cont sau din alt canal. Dacă eToll nu știe nicio rovinietă valabilă pentru vehicul, integrarea face verificarea oficială (ca pe pagina „Verificare rovinietă” din portal), cel mult o dată la 12 ore. Așa apar și rovinietele mutate pe un număr nou de înmatriculare. O rovinietă nouă găsită astfel poate apărea cu o întârziere de până la 12 ore; reîncărcarea integrării face verificarea imediat.
 
 **Atribute principale**:
 
@@ -259,7 +260,7 @@ Data vine din eligibilitatea vehiculului, deci apare și pentru roviniete cumpă
 | Valabilă de la | `valid_from` | `30/05/2026` |
 | Perioadă de valabilitate | `validity_period` | 1 zi / 10 zile / 30 de zile / 60 de zile / 12 luni |
 
-**Atribute secundare** (doar dacă rovinieta a fost cumpărată din acest cont):
+**Atribute secundare** (doar dacă rovinieta a fost cumpărată din acest cont; după o verificare oficială apar numai începutul valabilității, starea și seria):
 
 | Atribut | Cheie | Exemplu |
 |---------|-------|---------|
