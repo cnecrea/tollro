@@ -1487,7 +1487,17 @@
           "vizite": 2,
           "vizitatori_unici": 2
         }
-      ]
+      ],
+      "clones_total": 5,
+      "clones_unice": 3,
+      "views_total": 4,
+      "views_unice": 3
+    },
+    "2026-12-15": {
+      "clones_total": 27,
+      "clones_unice": 11,
+      "views_total": 13,
+      "views_unice": 6
     },
     "2026-12-16": {
       "stars": 8,
@@ -1497,13 +1507,13 @@
       "referrers": [
         {
           "sursa": "github.com",
-          "vizite": 27,
+          "vizite": 28,
           "vizitatori_unici": 13
         },
         {
           "sursa": "Google",
-          "vizite": 18,
-          "vizitatori_unici": 12
+          "vizite": 19,
+          "vizitatori_unici": 13
         },
         {
           "sursa": "hubinteligent.org",
@@ -1519,5 +1529,5 @@
     "1.1.0": 1,
     "1.0.0": 1
   },
-  "ultima_actualizare": "2026-12-16T01:41:10Z"
+  "ultima_actualizare": "2026-12-16T16:25:37Z"
 }
